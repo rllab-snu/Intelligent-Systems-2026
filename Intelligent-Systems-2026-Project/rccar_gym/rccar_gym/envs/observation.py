@@ -32,7 +32,7 @@ class OriginalObservation(Observation):
         super().__init__(env)
 
     def space(self):
-        num_agents = self.env.num_agents
+        num_agents = self.env.num_controlled_agents
         scan_size = self.env.sim.agents[0].scan_simulator.num_beams
         scan_range = (
             self.env.sim.agents[0].scan_simulator.max_range + 0.5
