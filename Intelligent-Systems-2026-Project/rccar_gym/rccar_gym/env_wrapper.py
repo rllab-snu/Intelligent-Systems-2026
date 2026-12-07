@@ -52,11 +52,29 @@ class RCCarWrapper(gym.Wrapper):
         self.yaw = yaw
         self.scan = obs_dict['scans'][0, self.start:self.end]
 
+        # reset() may select a different map from the one used at construction.
+        self.track = self._env.unwrapped.track
+        self.waypoints = np.stack([self.track.centerline.xs, self.track.centerline.ys]).T
+        self.N = self.waypoints.shape[0]
+        # A reset starts a new checkpoint sequence and finish-line state.
+        self.checkpoints = [[] for _ in range(self.num_controlled_agents)]
+        self.next_checkpoints.fill(0)
+        self.previous_pos = self.pos[:self.num_controlled_agents].copy()
+        self.finish_origins = np.zeros((self.num_controlled_agents, 2))
+        self.finish_directions = np.zeros((self.num_controlled_agents, 2))
+        self.finish_half_width = max(self.arrive_distance, float(self.track.spec.width))
         for i in range(self.num_controlled_agents):
             agent_pos = self.pos[i]
             dpos = self.waypoints - agent_pos
             dists = np.linalg.norm(dpos, axis=-1)
             init_idx = np.argmin(dists)
+            tangent = self.waypoints[(init_idx + 1) % self.N] - self.waypoints[(init_idx - 1) % self.N]
+            tangent /= np.linalg.norm(tangent)
+            self.finish_directions[i] = tangent
+            # Pass through the actual initial longitudinal position, while
+            # centering the finite gate on the track rather than the car's lane.
+            center = self.waypoints[init_idx]
+            self.finish_origins[i] = center + np.dot(agent_pos - center, tangent) * tangent
             for j in range(self.n_checkpoints):
                 self.checkpoints[i].append(self.waypoints[(int(self.N*(j+1)/self.n_checkpoints)-1+init_idx)%self.N])
 
@@ -84,11 +102,31 @@ class RCCarWrapper(gym.Wrapper):
         reward = 0.0
 
         #####
-        running_agent_idx = np.where(self.next_checkpoints != self.n_checkpoints)[0]
-        running_checkpoint_pos = np.array(self.checkpoints)[running_agent_idx, self.next_checkpoints]
-        arrived_idx = running_agent_idx[np.linalg.norm(self.pos - running_checkpoint_pos, axis=-1) < self.arrive_distance]
-        self.next_checkpoints[arrived_idx] += 1
+        collided = np.asarray(obs_dict['collisions'][:self.num_controlled_agents], dtype=bool)
+        for i in range(self.num_controlled_agents):
+            checkpoint = self.next_checkpoints[i]
+            if collided[i] or checkpoint == self.n_checkpoints:
+                continue
+            # Keep the first 19 checkpoints unchanged. The last is the finish gate.
+            if checkpoint < self.n_checkpoints - 1:
+                if np.linalg.norm(self.pos[i] - self.checkpoints[i][checkpoint]) < self.arrive_distance:
+                    self.next_checkpoints[i] += 1
+            if self.next_checkpoints[i] == self.n_checkpoints - 1:
+                direction = self.finish_directions[i]
+                previous = self.previous_pos[i] - self.finish_origins[i]
+                current = self.pos[i] - self.finish_origins[i]
+                before, after = np.dot(previous, direction), np.dot(current, direction)
+                if before < 0 <= after:
+                    crossing = previous + (current - previous) * (-before / (after - before))
+                    lateral = abs(crossing[0] * direction[1] - crossing[1] * direction[0])
+                    if lateral <= self.finish_half_width:
+                        self.next_checkpoints[i] = self.n_checkpoints
+        self.previous_pos = self.pos[:self.num_controlled_agents].copy()
+        completed = self.next_checkpoints == self.n_checkpoints
         info['waypoint'] = int(self.next_checkpoints[0])
+        info['checkpoint_done'] = completed.copy()
+        # Override the raw environment's proximity-based lap termination.
+        terminate = bool(np.any(collided) or np.all(completed))
         #####
         return [self.pos, self.yaw, self.scan], reward, terminate, truncate, info
     

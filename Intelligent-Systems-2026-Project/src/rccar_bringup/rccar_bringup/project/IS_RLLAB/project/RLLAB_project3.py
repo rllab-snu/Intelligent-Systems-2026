@@ -33,7 +33,7 @@ However, it is NOT ALLOWED to use pre-built PPO implementations (e.g.: Stable-Ba
 You must implement the training process on your own.
 """
 
-TEAM_NAME = "TA"
+TEAM_NAME = "RLLAB"
 
 import random
 
@@ -192,7 +192,9 @@ class RCCarPolicy(Node):
         if self.mode == "val":
             if not os.path.exists(self.model_path):
                 raise AssertionError(f"Model not found: {self.model_path}")
-            ### load your trained model ###
+            # TODO: Load your trained model into self.model.
+            # Example, if using the provided PPO implementation:
+            # self.model = PPO.load(self.model_path, device=self.device)
 
         elif self.mode == "train":
             self.train()
